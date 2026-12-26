@@ -149,7 +149,8 @@ class MainActivity : ComponentActivity() {
                 if (screen != "loading") dataStore.edit { it[ENTRIES_KEY] = encodeEntries(entries) }
             }
 
-            val toggleFavorite: (DiaryEntry) -> Unit = { target -> entries = entries.map { if (it.id == target.id) it.copy(favorite = !it.favorite) else it } }\n            val clearEditor: () -> Unit = {
+            val toggleFavorite: (DiaryEntry) -> Unit = { target -> entries = entries.map { if (it.id == target.id) it.copy(favorite = !it.favorite) else it } }
+            val clearEditor: () -> Unit = {
                 noteField = TextFieldValue(""); tags = ""; mood = "😊"; attachments = emptyList(); editingId = null
             }
             val loadEditor: (DiaryEntry) -> Unit = { entry ->
@@ -176,7 +177,9 @@ class MainActivity : ComponentActivity() {
                         "home" -> {
                             Text("Προσωπικό Ημερολόγιο", fontSize = 27.sp, color = theme.first, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(18.dp))
-                            HomeButton("Νέα καταχώρηση", "Γράψτε τις σκέψεις σας") { clearEditor(); screen = "entry" }\n                            HomeButton("Ημερολόγιο μήνα", "Προβολή καταχωρήσεων ανά ημέρα") { calendarMonth = YearMonth.now(); selectedCalendarDate = LocalDate.now(); screen = "calendar" }\n                            HomeButton("Αγαπημένες καταχωρήσεις", "Οι σελίδες που ξεχωρίσατε") { screen = "favorites" }
+                            HomeButton("Νέα καταχώρηση", "Γράψτε τις σκέψεις σας") { clearEditor(); screen = "entry" }
+                            HomeButton("Ημερολόγιο μήνα", "Προβολή καταχωρήσεων ανά ημέρα") { calendarMonth = YearMonth.now(); selectedCalendarDate = LocalDate.now(); screen = "calendar" }
+                            HomeButton("Αγαπημένες καταχωρήσεις", "Οι σελίδες που ξεχωρίσατε") { screen = "favorites" }
                             HomeButton("Αναζήτηση", "Ημερομηνία, λέξεις ή ετικέτες") { screen = "search" }
                             HomeButton("Ρυθμίσεις", "Θέματα εμφάνισης και ασφάλεια") { screen = "settings" }
                             Text("Εξαγωγή δεδομένων", fontWeight = FontWeight.SemiBold, color = theme.first)
@@ -370,6 +373,7 @@ class MainActivity : ComponentActivity() {
             Row {
                 TextButton(onClick = onEdit) { Text("Επεξεργασία") }
                 TextButton(onClick = onDelete) { Text("Διαγραφή") }
+                TextButton(onClick = onFavorite) { Text(if (entry.favorite) "★" else "☆") }
             }
         }
     }
