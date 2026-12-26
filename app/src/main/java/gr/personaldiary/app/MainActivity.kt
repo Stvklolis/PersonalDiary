@@ -23,6 +23,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -215,7 +221,7 @@ class MainActivity : ComponentActivity() {
                                     noteField = TextFieldValue(updated, TextRange(position + 3))
                                 }) { Text("List") }
                             }
-                            OutlinedTextField(noteField, { noteField = it }, label = { Text("Οι σκέψεις σας (επιλέξτε κείμενο και πατήστε Bold ή Italic)") }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), minLines = 6)
+                            OutlinedTextField(value = noteField, onValueChange = { noteField = it }, label = { Text("Οι σκέψεις σας (επιλέξτε κείμενο και πατήστε Bold ή Italic)") }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), minLines = 6, visualTransformation = DiaryMarkdownTransformation)
                             OutlinedButton(onClick = { attachmentPicker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Προσθήκη φωτογραφιών / αρχείων") }
                             if (attachments.isNotEmpty()) {
                                 Text("Επισυναπτόμενα: ${attachments.size}")
@@ -368,7 +374,7 @@ class MainActivity : ComponentActivity() {
     Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), shape = RoundedCornerShape(14.dp)) {
         Column(Modifier.padding(14.dp)) {
             Text("${entry.date}   ${entry.mood}", fontWeight = FontWeight.SemiBold)
-            Text(entry.note, maxLines = 5)
+            Text(formatDiaryMarkdown(entry.note), maxLines = 5)
             if (entry.tags.isNotBlank()) Text("Ετικέτες: ${entry.tags}", color = Color.Gray)
             if (entry.attachments.isNotEmpty()) Text("Επισυναπτόμενα αρχεία: ${entry.attachments.size}", color = Color.Gray)
             Row {
@@ -393,6 +399,75 @@ private fun decodeEntries(json: String): List<DiaryEntry> = runCatching {
         add(DiaryEntry(item.optLong("id", i.toLong()), item.optString("date"), item.optString("mood", "😊"), item.optString("note"), item.optString("tags"), item.optJSONArray("attachments")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(), item.optBoolean("favorite", false)))
     } }
 }.getOrDefault(emptyList())
+
+
+private fun formatDiaryMarkdown(source: String): AnnotatedString {
+    val builder = AnnotatedString.Builder()
+    var index = 0
+    var bold = false
+    var italic = false
+    while (index < source.length) {
+        when {
+            source.startsWith("**", index) -> {
+                if (bold) builder.popStyle() else builder.pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                bold = !bold
+                index += 2
+            }
+            source[index] == '_' -> {
+                if (italic) builder.popStyle() else builder.pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                italic = !italic
+                index++
+            }
+            else -> {
+                builder.append(source[index])
+                index++
+            }
+        }
+    }
+    return builder.toAnnotatedString()
+}
+
+private object DiaryMarkdownTransformation : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val source = text.text
+        val builder = AnnotatedString.Builder()
+        val originalToTransformed = IntArray(source.length + 1)
+        val transformedToOriginal = mutableListOf(0)
+        var index = 0
+        var bold = false
+        var italic = false
+        while (index < source.length) {
+            originalToTransformed[index] = builder.length
+            when {
+                source.startsWith("**", index) -> {
+                    originalToTransformed[index + 1] = builder.length
+                    if (bold) builder.popStyle() else builder.pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                    bold = !bold
+                    index += 2
+                }
+                source[index] == '_' -> {
+                    if (italic) builder.popStyle() else builder.pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                    italic = !italic
+                    index++
+                }
+                else -> {
+                    builder.append(source[index])
+                    index++
+                    transformedToOriginal.add(index)
+                }
+            }
+        }
+        originalToTransformed[source.length] = builder.length
+        val transformedMap = transformedToOriginal.toIntArray()
+        val offsetMapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int =
+                originalToTransformed[offset.coerceIn(0, source.length)].coerceIn(0, builder.length)
+            override fun transformedToOriginal(offset: Int): Int =
+                transformedMap[offset.coerceIn(0, transformedMap.lastIndex)].coerceIn(0, source.length)
+        }
+        return TransformedText(builder.toAnnotatedString(), offsetMapping)
+    }
+}
 
 private fun applyMarkdownFormat(value: TextFieldValue, marker: String): TextFieldValue {
     val start = value.selection.min.coerceIn(0, value.text.length)
