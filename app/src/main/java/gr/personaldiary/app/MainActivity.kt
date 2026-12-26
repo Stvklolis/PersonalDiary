@@ -409,12 +409,12 @@ private fun formatDiaryMarkdown(source: String): AnnotatedString {
     while (index < source.length) {
         when {
             source.startsWith("**", index) -> {
-                if (bold) builder.popStyle() else builder.pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                if (bold) builder.pop() else builder.pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
                 bold = !bold
                 index += 2
             }
             source[index] == '_' -> {
-                if (italic) builder.popStyle() else builder.pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                if (italic) builder.pop() else builder.pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
                 italic = !italic
                 index++
             }
@@ -441,12 +441,12 @@ private object DiaryMarkdownTransformation : VisualTransformation {
             when {
                 source.startsWith("**", index) -> {
                     originalToTransformed[index + 1] = builder.length
-                    if (bold) builder.popStyle() else builder.pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                    if (bold) builder.pop() else builder.pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
                     bold = !bold
                     index += 2
                 }
                 source[index] == '_' -> {
-                    if (italic) builder.popStyle() else builder.pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                    if (italic) builder.pop() else builder.pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
                     italic = !italic
                     index++
                 }
