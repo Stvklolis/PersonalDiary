@@ -37,6 +37,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
 import java.time.LocalDateTime
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.TextStyle
+import java.util.Locale
 import java.time.format.DateTimeFormatter
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
@@ -46,7 +50,7 @@ private val THEME_KEY = stringPreferencesKey("theme")
 private val ENTRIES_KEY = stringPreferencesKey("entries_json")
 private val PIN_SALT_KEY = stringPreferencesKey("pin_salt")
 private val PIN_HASH_KEY = stringPreferencesKey("pin_hash")
-private data class DiaryEntry(val id: Long, val date: String, val mood: String, val note: String, val tags: String, val attachments: List<String> = emptyList())
+private data class DiaryEntry(val id: Long, val date: String, val mood: String, val note: String, val tags: String, val attachments: List<String> = emptyList(), val favorite: Boolean = false)
 
 private val themes = listOf(
     "Μπλε – Λευκό" to (Color(0xFF31577A) to Color(0xFFF4F7FA)),
@@ -68,7 +72,7 @@ class MainActivity : ComponentActivity() {
             var selectedTheme by remember { mutableStateOf(themes.first().first) }
             var screen by remember { mutableStateOf("loading") }
             var entries by remember { mutableStateOf(listOf<DiaryEntry>()) }
-            var searchQuery by remember { mutableStateOf("") }
+            var searchQuery by remember { mutableStateOf("") }\n            var calendarMonth by remember { mutableStateOf(YearMonth.now()) }\n            var selectedCalendarDate by remember { mutableStateOf(LocalDate.now()) }
             var noteField by remember { mutableStateOf(TextFieldValue("")) }
             var tags by remember { mutableStateOf("") }
             var mood by remember { mutableStateOf("😊") }
@@ -145,7 +149,7 @@ class MainActivity : ComponentActivity() {
                 if (screen != "loading") dataStore.edit { it[ENTRIES_KEY] = encodeEntries(entries) }
             }
 
-            val clearEditor: () -> Unit = {
+            val toggleFavorite: (DiaryEntry) -> Unit = { target -> entries = entries.map { if (it.id == target.id) it.copy(favorite = !it.favorite) else it } }\n            val clearEditor: () -> Unit = {
                 noteField = TextFieldValue(""); tags = ""; mood = "😊"; attachments = emptyList(); editingId = null
             }
             val loadEditor: (DiaryEntry) -> Unit = { entry ->
@@ -172,7 +176,7 @@ class MainActivity : ComponentActivity() {
                         "home" -> {
                             Text("Προσωπικό Ημερολόγιο", fontSize = 27.sp, color = theme.first, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(18.dp))
-                            HomeButton("Νέα καταχώρηση", "Γράψτε τις σκέψεις σας") { clearEditor(); screen = "entry" }
+                            HomeButton("Νέα καταχώρηση", "Γράψτε τις σκέψεις σας") { clearEditor(); screen = "entry" }\n                            HomeButton("Ημερολόγιο μήνα", "Προβολή καταχωρήσεων ανά ημέρα") { calendarMonth = YearMonth.now(); selectedCalendarDate = LocalDate.now(); screen = "calendar" }\n                            HomeButton("Αγαπημένες καταχωρήσεις", "Οι σελίδες που ξεχωρίσατε") { screen = "favorites" }
                             HomeButton("Αναζήτηση", "Ημερομηνία, λέξεις ή ετικέτες") { screen = "search" }
                             HomeButton("Ρυθμίσεις", "Θέματα εμφάνισης και ασφάλεια") { screen = "settings" }
                             Text("Εξαγωγή δεδομένων", fontWeight = FontWeight.SemiBold, color = theme.first)
@@ -222,7 +226,7 @@ class MainActivity : ComponentActivity() {
                             Button(onClick = {
                                 if (noteField.text.isNotBlank()) {
                                     val existing = entries.firstOrNull { it.id == editingId }
-                                    val entry = DiaryEntry(editingId ?: System.currentTimeMillis(), existing?.date ?: LocalDateTime.now().format(dateFormatter), mood, noteField.text.trim(), tags.trim(), attachments)
+                                    val entry = DiaryEntry(editingId ?: System.currentTimeMillis(), existing?.date ?: LocalDateTime.now().format(dateFormatter), mood, noteField.text.trim(), tags.trim(), attachments, existing?.favorite ?: false)
                                     entries = if (editingId == null) entries + entry else entries.map { if (it.id == editingId) entry else it }
                                     clearEditor(); screen = "home"
                                 }
@@ -237,8 +241,68 @@ class MainActivity : ComponentActivity() {
                                 searchQuery.isBlank() || e.date.contains(searchQuery, true) || e.note.contains(searchQuery, true) || e.tags.contains(searchQuery, true)
                             }.sortedByDescending { it.id }
                             LazyColumn(Modifier.fillMaxSize()) { items(filtered, key = { it.id }) { entry ->
-                                EntryCard(entry, onEdit = { loadEditor(entry); screen = "entry" }, onDelete = { entries = entries.filterNot { it.id == entry.id } })
+                                EntryCard(entry, onEdit = { loadEditor(entry); screen = "entry" }, onDelete = { entries = entries.filterNot { it.id == entry.id } }, onFavorite = { toggleFavorite(entry) })
                             } }
+                        }
+
+                        "calendar" -> {
+                            Header("Ημερολόγιο μήνα", theme.first) { screen = "home" }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                TextButton(onClick = { calendarMonth = calendarMonth.minusMonths(1) }) { Text("‹") }
+                                Text(calendarMonth.month.getDisplayName(TextStyle.FULL, Locale("el")).replaceFirstChar { it.uppercase() } + " " + calendarMonth.year, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                                TextButton(onClick = { calendarMonth = calendarMonth.plusMonths(1) }) { Text("›") }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                listOf("Δε", "Τρ", "Τε", "Πέ", "Πα", "Σα", "Κυ").forEach { Text(it, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.SemiBold) }
+                            }
+                            val firstDay = calendarMonth.atDay(1)
+                            val leading = firstDay.dayOfWeek.value - 1
+                            val totalCells = ((leading + calendarMonth.lengthOfMonth() + 6) / 7) * 7
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                (0 until totalCells step 7).forEach { rowStart ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        (rowStart until rowStart + 7).forEach { cell ->
+                                            val day = cell - leading + 1
+                                            if (day in 1..calendarMonth.lengthOfMonth()) {
+                                                val date = calendarMonth.atDay(day)
+                                                val hasEntries = entries.any { runCatching { LocalDate.parse(it.date.take(10), DateTimeFormatter.ofPattern("dd/MM/yyyy")) == date }.getOrDefault(false) }
+                                                val isSelected = selectedCalendarDate == date
+                                                Surface(
+                                                    modifier = Modifier.weight(1f).height(48.dp).clickable { selectedCalendarDate = date },
+                                                    shape = RoundedCornerShape(9.dp),
+                                                    color = if (isSelected) theme.first else MaterialTheme.colorScheme.surface,
+                                                    border = if (hasEntries && !isSelected) androidx.compose.foundation.BorderStroke(1.dp, theme.first) else null
+                                                ) {
+                                                    Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                                        Text(day.toString(), color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface)
+                                                        if (hasEntries) Text("•", color = if (isSelected) Color.White else theme.first, fontSize = 12.sp)
+                                                    }
+                                                }
+                                            } else {
+                                                Spacer(Modifier.weight(1f).height(48.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Text("Καταχωρήσεις: " + selectedCalendarDate.format(DateTimeFormatter.ofPattern("dd/MM/yyyy")), fontWeight = FontWeight.SemiBold)
+                            val dayEntries = entries.filter { runCatching { LocalDate.parse(it.date.take(10), DateTimeFormatter.ofPattern("dd/MM/yyyy")) == selectedCalendarDate }.getOrDefault(false) }.sortedByDescending { it.id }
+                            if (dayEntries.isEmpty()) Text("Δεν υπάρχουν καταχωρήσεις για αυτή την ημέρα.")
+                            else LazyColumn(Modifier.weight(1f)) {
+                                items(dayEntries, key = { it.id }) { entry ->
+                                    EntryCard(entry, onEdit = { loadEditor(entry); screen = "entry" }, onDelete = { entries = entries.filterNot { it.id == entry.id } }, onFavorite = { toggleFavorite(entry) })
+                                }
+                            }
+                        }
+                        "favorites" -> {
+                            Header("Αγαπημένες καταχωρήσεις", theme.first) { screen = "home" }
+                            val favorites = entries.filter { it.favorite }.sortedByDescending { it.id }
+                            if (favorites.isEmpty()) Text("Δεν έχεις προσθέσει ακόμη αγαπημένες καταχωρήσεις.")
+                            else LazyColumn(Modifier.fillMaxSize()) {
+                                items(favorites, key = { it.id }) { entry ->
+                                    EntryCard(entry, onEdit = { loadEditor(entry); screen = "entry" }, onDelete = { entries = entries.filterNot { it.id == entry.id } }, onFavorite = { toggleFavorite(entry) })
+                                }
+                            }
                         }
                         "settings" -> {
                             Header("Ρυθμίσεις", theme.first) { screen = "home" }
@@ -296,7 +360,7 @@ class MainActivity : ComponentActivity() {
     Button(onClick = back, modifier = Modifier.padding(bottom = 14.dp).heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)) { Text("‹  Αρχική", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
     Text(title, fontSize = 27.sp, color = color)
 }
-@Composable private fun EntryCard(entry: DiaryEntry, onEdit: () -> Unit, onDelete: () -> Unit) {
+@Composable private fun EntryCard(entry: DiaryEntry, onEdit: () -> Unit, onDelete: () -> Unit, onFavorite: () -> Unit) {
     Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), shape = RoundedCornerShape(14.dp)) {
         Column(Modifier.padding(14.dp)) {
             Text("${entry.date}   ${entry.mood}", fontWeight = FontWeight.SemiBold)
@@ -313,7 +377,7 @@ class MainActivity : ComponentActivity() {
 
 private fun encodeEntries(entries: List<DiaryEntry>): String = JSONArray().apply {
     entries.forEach { entry -> put(JSONObject().apply {
-        put("id", entry.id); put("date", entry.date); put("mood", entry.mood); put("note", entry.note); put("tags", entry.tags); put("attachments", JSONArray(entry.attachments))
+        put("id", entry.id); put("date", entry.date); put("mood", entry.mood); put("note", entry.note); put("tags", entry.tags); put("attachments", JSONArray(entry.attachments)); put("favorite", entry.favorite)
     }) }
 }.toString()
 
@@ -321,7 +385,7 @@ private fun decodeEntries(json: String): List<DiaryEntry> = runCatching {
     val array = JSONArray(json)
     buildList { for (i in 0 until array.length()) {
         val item = array.getJSONObject(i)
-        add(DiaryEntry(item.optLong("id", i.toLong()), item.optString("date"), item.optString("mood", "😊"), item.optString("note"), item.optString("tags"), item.optJSONArray("attachments")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()))
+        add(DiaryEntry(item.optLong("id", i.toLong()), item.optString("date"), item.optString("mood", "😊"), item.optString("note"), item.optString("tags"), item.optJSONArray("attachments")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(), item.optBoolean("favorite", false)))
     } }
 }.getOrDefault(emptyList())
 
