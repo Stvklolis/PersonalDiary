@@ -72,7 +72,9 @@ class MainActivity : ComponentActivity() {
             var selectedTheme by remember { mutableStateOf(themes.first().first) }
             var screen by remember { mutableStateOf("loading") }
             var entries by remember { mutableStateOf(listOf<DiaryEntry>()) }
-            var searchQuery by remember { mutableStateOf("") }\n            var calendarMonth by remember { mutableStateOf(YearMonth.now()) }\n            var selectedCalendarDate by remember { mutableStateOf(LocalDate.now()) }
+            var searchQuery by remember { mutableStateOf("") }
+            var calendarMonth by remember { mutableStateOf(YearMonth.now()) }
+            var selectedCalendarDate by remember { mutableStateOf(LocalDate.now()) }
             var noteField by remember { mutableStateOf(TextFieldValue("")) }
             var tags by remember { mutableStateOf("") }
             var mood by remember { mutableStateOf("😊") }
@@ -247,7 +249,6 @@ class MainActivity : ComponentActivity() {
                                 EntryCard(entry, onEdit = { loadEditor(entry); screen = "entry" }, onDelete = { entries = entries.filterNot { it.id == entry.id } }, onFavorite = { toggleFavorite(entry) })
                             } }
                         }
-
                         "calendar" -> {
                             Header("Ημερολόγιο μήνα", theme.first) { screen = "home" }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -392,7 +393,6 @@ private fun decodeEntries(json: String): List<DiaryEntry> = runCatching {
         add(DiaryEntry(item.optLong("id", i.toLong()), item.optString("date"), item.optString("mood", "😊"), item.optString("note"), item.optString("tags"), item.optJSONArray("attachments")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList(), item.optBoolean("favorite", false)))
     } }
 }.getOrDefault(emptyList())
-
 
 private fun applyMarkdownFormat(value: TextFieldValue, marker: String): TextFieldValue {
     val start = value.selection.min.coerceIn(0, value.text.length)
