@@ -1,7 +1,14 @@
 package gr.personaldiary.app
 
 import android.os.Bundle
+import android.content.Intent
+import android.graphics.Paint
+import android.graphics.pdf.PdfDocument
+import android.net.Uri
 import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -35,7 +42,7 @@ private val THEME_KEY = stringPreferencesKey("theme")
 private val ENTRIES_KEY = stringPreferencesKey("entries_json")
 private val PIN_SALT_KEY = stringPreferencesKey("pin_salt")
 private val PIN_HASH_KEY = stringPreferencesKey("pin_hash")
-private data class DiaryEntry(val id: Long, val date: String, val mood: String, val note: String, val tags: String)
+private data class DiaryEntry(val id: Long, val date: String, val mood: String, val note: String, val tags: String, val attachments: List<String> = emptyList())
 
 private val themes = listOf(
     "Μπλε – Λευκό" to (Color(0xFF31577A) to Color(0xFFF4F7FA)),
@@ -61,6 +68,7 @@ class MainActivity : ComponentActivity() {
             var note by remember { mutableStateOf("") }
             var tags by remember { mutableStateOf("") }
             var mood by remember { mutableStateOf("😊") }
+            var attachments by remember { mutableStateOf(listOf<String>()) }
             var editingId by remember { mutableStateOf<Long?>(null) }
             var pinInput by remember { mutableStateOf("") }
             var pinConfirm by remember { mutableStateOf("") }
@@ -69,6 +77,54 @@ class MainActivity : ComponentActivity() {
             var pinHash by remember { mutableStateOf("") }
             var pinError by remember { mutableStateOf("") }
             var isUnlocked by remember { mutableStateOf(false) }
+            val context = LocalContext.current
+            val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                uris.forEach { uri -> runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+                attachments = (attachments + uris.map(Uri::toString)).distinct()
+            }
+            val csvExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+                if (uri != null) runCatching {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { out ->
+                        out.write("Date,Mood,Note,Tags,Attachments\n")
+                        entries.sortedBy { it.id }.forEach { entry ->
+                            out.write(listOf(entry.date,entry.mood,entry.note,entry.tags,entry.attachments.joinToString(";")).joinToString(",") { csvEscape(it) } + "\n")
+                        }
+                    }
+                }
+            }
+            val pdfExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+                if (uri != null) runCatching {
+                    val document = PdfDocument()
+                    val paint = Paint().apply { textSize = 11f }
+                    val pageWidth = 595
+                    val pageHeight = 842
+                    var pageNumber = 1
+                    var page = document.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+                    var canvas = page.canvas
+                    var y = 42f
+                    canvas.drawText("Personal Diary", 40f, y, Paint().apply { textSize = 20f; isFakeBoldText = true })
+                    y += 30f
+                    entries.sortedBy { it.id }.forEach { entry ->
+                        listOf("${entry.date}  ${entry.mood}", entry.note, "Tags: ${entry.tags}", "Attachments: ${entry.attachments.size}").forEach { line ->
+                            line.chunked(85).forEach { part ->
+                                if (y > 800f) {
+                                    document.finishPage(page)
+                                    pageNumber++
+                                    page = document.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+                                    canvas = page.canvas
+                                    y = 42f
+                                }
+                                canvas.drawText(part, 40f, y, paint)
+                                y += 17f
+                            }
+                        }
+                        y += 12f
+                    }
+                    document.finishPage(page)
+                    context.contentResolver.openOutputStream(uri)?.use { document.writeTo(it) }
+                    document.close()
+                }
+            }
             val theme = themes.firstOrNull { it.first == selectedTheme }?.second ?: themes.first().second
 
             LaunchedEffect(Unit) {
@@ -86,10 +142,10 @@ class MainActivity : ComponentActivity() {
             }
 
             val clearEditor: () -> Unit = {
-                note = ""; tags = ""; mood = "😊"; editingId = null
+                note = ""; tags = ""; mood = "😊"; attachments = emptyList(); editingId = null
             }
             val loadEditor: (DiaryEntry) -> Unit = { entry ->
-                editingId = entry.id; note = entry.note; tags = entry.tags; mood = entry.mood
+                editingId = entry.id; note = entry.note; tags = entry.tags; mood = entry.mood; attachments = entry.attachments
             }
             val dark = selectedTheme == "Σκούρο μπλε – Dark mode"
             val colors = if (dark) darkColorScheme(primary = theme.first, background = theme.second, surface = Color(0xFF21334A))
@@ -115,6 +171,11 @@ class MainActivity : ComponentActivity() {
                             HomeButton("Νέα καταχώρηση", "Γράψτε τις σκέψεις σας") { clearEditor(); screen = "entry" }
                             HomeButton("Αναζήτηση", "Ημερομηνία, λέξεις ή ετικέτες") { screen = "search" }
                             HomeButton("Ρυθμίσεις", "Θέματα εμφάνισης και ασφάλεια") { screen = "settings" }
+                            Text("Εξαγωγή δεδομένων", fontWeight = FontWeight.SemiBold, color = theme.first)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { csvExporter.launch("personal-diary.csv") }, modifier = Modifier.weight(1f)) { Text("CSV") }
+                                Button(onClick = { pdfExporter.launch("personal-diary.pdf") }, modifier = Modifier.weight(1f)) { Text("PDF") }
+                            }
                             Text("Αποθηκευμένες καταχωρήσεις: ${entries.size}", color = theme.first)
                             if (pinConfigured) TextButton(onClick = { isUnlocked = false; screen = "unlock" }) { Text("Κλείδωμα τώρα") }
                         }
@@ -128,13 +189,28 @@ class MainActivity : ComponentActivity() {
                                     Text(face, fontSize = 24.sp, modifier = Modifier.clickable { mood = face })
                                 }
                             }
-                            OutlinedTextField(note, { note = it }, label = { Text("Οι σκέψεις σας") }, modifier = Modifier.fillMaxWidth().weight(1f), minLines = 6)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { note += "**κείμενο**" }) { Text("Bold") }
+                                OutlinedButton(onClick = { note += "_κείμενο_" }) { Text("Italic") }
+                                OutlinedButton(onClick = { note += "\n• " }) { Text("List") }
+                            }
+                            OutlinedTextField(note, { note = it }, label = { Text("Οι σκέψεις σας (**bold**, _italic_, λίστες)") }, modifier = Modifier.fillMaxWidth().weight(1f), minLines = 6)
+                            OutlinedButton(onClick = { attachmentPicker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Προσθήκη φωτογραφιών / αρχείων") }
+                            if (attachments.isNotEmpty()) {
+                                Text("Επισυναπτόμενα: ${attachments.size}")
+                                attachments.forEachIndexed { index, item ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(Uri.parse(item).lastPathSegment ?: "Attachment ${index + 1}", maxLines = 1, modifier = Modifier.weight(1f))
+                                        TextButton(onClick = { attachments = attachments.filterIndexed { i, _ -> i != index } }) { Text("Αφαίρεση") }
+                                    }
+                                }
+                            }
                             OutlinedTextField(tags, { tags = it }, label = { Text("Ετικέτες, χωρισμένες με κόμμα") }, modifier = Modifier.fillMaxWidth())
                             Spacer(Modifier.height(10.dp))
                             Button(onClick = {
                                 if (note.isNotBlank()) {
                                     val existing = entries.firstOrNull { it.id == editingId }
-                                    val entry = DiaryEntry(editingId ?: System.currentTimeMillis(), existing?.date ?: LocalDateTime.now().format(dateFormatter), mood, note.trim(), tags.trim())
+                                    val entry = DiaryEntry(editingId ?: System.currentTimeMillis(), existing?.date ?: LocalDateTime.now().format(dateFormatter), mood, note.trim(), tags.trim(), attachments)
                                     entries = if (editingId == null) entries + entry else entries.map { if (it.id == editingId) entry else it }
                                     clearEditor(); screen = "home"
                                 }
@@ -212,6 +288,7 @@ class MainActivity : ComponentActivity() {
             Text("${entry.date}   ${entry.mood}", fontWeight = FontWeight.SemiBold)
             Text(entry.note, maxLines = 5)
             if (entry.tags.isNotBlank()) Text("Ετικέτες: ${entry.tags}", color = Color.Gray)
+            if (entry.attachments.isNotEmpty()) Text("Επισυναπτόμενα αρχεία: ${entry.attachments.size}", color = Color.Gray)
             Row {
                 TextButton(onClick = onEdit) { Text("Επεξεργασία") }
                 TextButton(onClick = onDelete) { Text("Διαγραφή") }
@@ -222,7 +299,7 @@ class MainActivity : ComponentActivity() {
 
 private fun encodeEntries(entries: List<DiaryEntry>): String = JSONArray().apply {
     entries.forEach { entry -> put(JSONObject().apply {
-        put("id", entry.id); put("date", entry.date); put("mood", entry.mood); put("note", entry.note); put("tags", entry.tags)
+        put("id", entry.id); put("date", entry.date); put("mood", entry.mood); put("note", entry.note); put("tags", entry.tags); put("attachments", JSONArray(entry.attachments))
     }) }
 }.toString()
 
@@ -230,7 +307,7 @@ private fun decodeEntries(json: String): List<DiaryEntry> = runCatching {
     val array = JSONArray(json)
     buildList { for (i in 0 until array.length()) {
         val item = array.getJSONObject(i)
-        add(DiaryEntry(item.optLong("id", i.toLong()), item.optString("date"), item.optString("mood", "😊"), item.optString("note"), item.optString("tags")))
+        add(DiaryEntry(item.optLong("id", i.toLong()), item.optString("date"), item.optString("mood", "😊"), item.optString("note"), item.optString("tags"), item.optJSONArray("attachments")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()))
     } }
 }.getOrDefault(emptyList())
 
@@ -242,3 +319,5 @@ private fun hashPin(pin: String, salt: String): String {
 }
 private fun verifyPin(pin: String, salt: String, expected: String): Boolean =
     pin.length == 10 && runCatching { java.security.MessageDigest.isEqual(Base64.decode(hashPin(pin, salt), Base64.NO_WRAP), Base64.decode(expected, Base64.NO_WRAP)) }.getOrDefault(false)
+
+private fun csvEscape(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
