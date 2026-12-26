@@ -1,0 +1,244 @@
+package gr.personaldiary.app
+
+import android.os.Bundle
+import android.util.Base64
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.SecureRandom
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+
+private val ComponentActivity.dataStore by preferencesDataStore(name = "diary_settings")
+private val THEME_KEY = stringPreferencesKey("theme")
+private val ENTRIES_KEY = stringPreferencesKey("entries_json")
+private val PIN_SALT_KEY = stringPreferencesKey("pin_salt")
+private val PIN_HASH_KEY = stringPreferencesKey("pin_hash")
+private data class DiaryEntry(val id: Long, val date: String, val mood: String, val note: String, val tags: String)
+
+private val themes = listOf(
+    "Μπλε – Λευκό" to (Color(0xFF31577A) to Color(0xFFF4F7FA)),
+    "Πράσινο – Λευκό" to (Color(0xFF789681) to Color(0xFFF4F8F4)),
+    "Ροζ – Λευκό" to (Color(0xFFB58A9A) to Color(0xFFFFF6F8)),
+    "Μωβ – Λευκό" to (Color(0xFF927DB5) to Color(0xFFF8F5FC)),
+    "Χρυσό – Κρεμ" to (Color(0xFFC6A744) to Color(0xFFFAF5E8)),
+    "Γκρι – Ανθρακί" to (Color(0xFF65717C) to Color(0xFFF1F2F3)),
+    "Πορτοκαλί – Κρεμ" to (Color(0xFFD18B55) to Color(0xFFFFF5EB)),
+    "Σκούρο μπλε – Dark mode" to (Color(0xFF9AB8E0) to Color(0xFF172334))
+)
+private val dateFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val scope = rememberCoroutineScope()
+            var selectedTheme by remember { mutableStateOf(themes.first().first) }
+            var screen by remember { mutableStateOf("loading") }
+            var entries by remember { mutableStateOf(listOf<DiaryEntry>()) }
+            var searchQuery by remember { mutableStateOf("") }
+            var note by remember { mutableStateOf("") }
+            var tags by remember { mutableStateOf("") }
+            var mood by remember { mutableStateOf("😊") }
+            var editingId by remember { mutableStateOf<Long?>(null) }
+            var pinInput by remember { mutableStateOf("") }
+            var pinConfirm by remember { mutableStateOf("") }
+            var pinConfigured by remember { mutableStateOf(false) }
+            var pinSalt by remember { mutableStateOf("") }
+            var pinHash by remember { mutableStateOf("") }
+            var pinError by remember { mutableStateOf("") }
+            var isUnlocked by remember { mutableStateOf(false) }
+            val theme = themes.firstOrNull { it.first == selectedTheme }?.second ?: themes.first().second
+
+            LaunchedEffect(Unit) {
+                val prefs = dataStore.data.first()
+                selectedTheme = prefs[THEME_KEY] ?: themes.first().first
+                entries = decodeEntries(prefs[ENTRIES_KEY].orEmpty())
+                pinSalt = prefs[PIN_SALT_KEY].orEmpty()
+                pinHash = prefs[PIN_HASH_KEY].orEmpty()
+                pinConfigured = pinSalt.isNotBlank() && pinHash.isNotBlank()
+                isUnlocked = !pinConfigured
+                screen = if (pinConfigured) "unlock" else "home"
+            }
+            LaunchedEffect(entries) {
+                if (screen != "loading") dataStore.edit { it[ENTRIES_KEY] = encodeEntries(entries) }
+            }
+
+            val clearEditor: () -> Unit = {
+                note = ""; tags = ""; mood = "😊"; editingId = null
+            }
+            val loadEditor: (DiaryEntry) -> Unit = { entry ->
+                editingId = entry.id; note = entry.note; tags = entry.tags; mood = entry.mood
+            }
+            val dark = selectedTheme == "Σκούρο μπλε – Dark mode"
+            val colors = if (dark) darkColorScheme(primary = theme.first, background = theme.second, surface = Color(0xFF21334A))
+                         else lightColorScheme(primary = theme.first, background = theme.second, surface = Color.White)
+            MaterialTheme(colorScheme = colors) {
+                Column(Modifier.fillMaxSize().background(theme.second).padding(18.dp)) {
+                    when (screen) {
+                        "loading" -> Text("Φόρτωση…")
+                        "unlock" -> {
+                            Text("Προσωπικό Ημερολόγιο", fontSize = 27.sp, color = theme.first, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(24.dp))
+                            Text("Το ημερολόγιο είναι κλειδωμένο. Πληκτρολογήστε το PIN 10 ψηφίων.")
+                            PinField(pinInput) { pinInput = it; pinError = "" }
+                            if (pinError.isNotBlank()) Text(pinError, color = MaterialTheme.colorScheme.error)
+                            Button(onClick = {
+                                if (verifyPin(pinInput, pinSalt, pinHash)) { isUnlocked = true; screen = "home"; pinInput = "" }
+                                else pinError = "Το PIN δεν είναι σωστό."
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Ξεκλείδωμα") }
+                        }
+                        "home" -> {
+                            Text("Προσωπικό Ημερολόγιο", fontSize = 27.sp, color = theme.first, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(18.dp))
+                            HomeButton("Νέα καταχώρηση", "Γράψτε τις σκέψεις σας") { clearEditor(); screen = "entry" }
+                            HomeButton("Αναζήτηση", "Ημερομηνία, λέξεις ή ετικέτες") { screen = "search" }
+                            HomeButton("Ρυθμίσεις", "Θέματα εμφάνισης και ασφάλεια") { screen = "settings" }
+                            Text("Αποθηκευμένες καταχωρήσεις: ${entries.size}", color = theme.first)
+                            if (pinConfigured) TextButton(onClick = { isUnlocked = false; screen = "unlock" }) { Text("Κλείδωμα τώρα") }
+                        }
+                        "entry" -> {
+                            Header(if (editingId == null) "Νέα Καταχώρηση" else "Επεξεργασία", theme.first) { screen = "home" }
+                            Text(if (editingId == null) LocalDateTime.now().format(dateFormatter) else entries.firstOrNull { it.id == editingId }?.date.orEmpty())
+                            Spacer(Modifier.height(10.dp))
+                            Text("Διάθεση")
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                listOf("😊", "😍", "😌", "😔", "😠", "😢", "😴", "🥰", "🤔").forEach { face ->
+                                    Text(face, fontSize = 24.sp, modifier = Modifier.clickable { mood = face })
+                                }
+                            }
+                            OutlinedTextField(note, { note = it }, label = { Text("Οι σκέψεις σας") }, modifier = Modifier.fillMaxWidth().weight(1f), minLines = 6)
+                            OutlinedTextField(tags, { tags = it }, label = { Text("Ετικέτες, χωρισμένες με κόμμα") }, modifier = Modifier.fillMaxWidth())
+                            Spacer(Modifier.height(10.dp))
+                            Button(onClick = {
+                                if (note.isNotBlank()) {
+                                    val existing = entries.firstOrNull { it.id == editingId }
+                                    val entry = DiaryEntry(editingId ?: System.currentTimeMillis(), existing?.date ?: LocalDateTime.now().format(dateFormatter), mood, note.trim(), tags.trim())
+                                    entries = if (editingId == null) entries + entry else entries.map { if (it.id == editingId) entry else it }
+                                    clearEditor(); screen = "home"
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Αποθήκευση") }
+                        }
+                        "search" -> {
+                            Header("Αναζήτηση", theme.first) { screen = "home" }
+                            OutlinedTextField(searchQuery, { searchQuery = it }, label = { Text("Ημερομηνία, λέξη ή ετικέτα") }, modifier = Modifier.fillMaxWidth())
+                            val filtered = entries.filter { e ->
+                                searchQuery.isBlank() || e.date.contains(searchQuery, true) || e.note.contains(searchQuery, true) || e.tags.contains(searchQuery, true)
+                            }.sortedByDescending { it.id }
+                            LazyColumn(Modifier.fillMaxSize()) { items(filtered, key = { it.id }) { entry ->
+                                EntryCard(entry, onEdit = { loadEditor(entry); screen = "entry" }, onDelete = { entries = entries.filterNot { it.id == entry.id } })
+                            } }
+                        }
+                        "settings" -> {
+                            Header("Ρυθμίσεις", theme.first) { screen = "home" }
+                            Text("Θέματα εμφάνισης", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                            LazyColumn(Modifier.weight(1f)) {
+                                items(themes) { (name, palette) ->
+                                    Row(Modifier.fillMaxWidth().clickable {
+                                        selectedTheme = name
+                                        scope.launch { dataStore.edit { it[THEME_KEY] = name } }
+                                    }.padding(vertical = 9.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(name)
+                                        Box(Modifier.size(26.dp).background(palette.first, RoundedCornerShape(8.dp)))
+                                    }
+                                }
+                            }
+                            HorizontalDivider()
+                            Text(if (pinConfigured) "Αλλαγή PIN" else "Ορισμός PIN", fontWeight = FontWeight.SemiBold)
+                            OutlinedTextField(pinInput, { if (it.length <= 10 && it.all(Char::isDigit)) pinInput = it }, label = { Text("Νέο PIN – 10 ψηφία") }, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(pinConfirm, { if (it.length <= 10 && it.all(Char::isDigit)) pinConfirm = it }, label = { Text("Επιβεβαίωση PIN") }, modifier = Modifier.fillMaxWidth())
+                            if (pinError.isNotBlank()) Text(pinError, color = MaterialTheme.colorScheme.error)
+                            Button(onClick = {
+                                when {
+                                    pinInput.length != 10 -> pinError = "Το PIN πρέπει να έχει ακριβώς 10 ψηφία."
+                                    pinInput != pinConfirm -> pinError = "Οι δύο κωδικοί δεν ταιριάζουν."
+                                    else -> {
+                                        val salt = newSalt()
+                                        val hash = hashPin(pinInput, salt)
+                                        pinSalt = salt; pinHash = hash; pinConfigured = true
+                                        scope.launch { dataStore.edit { it[PIN_SALT_KEY] = salt; it[PIN_HASH_KEY] = hash } }
+                                        pinInput = ""; pinConfirm = ""; pinError = "Ορίστηκε με επιτυχία το PIN."
+                                    }
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Αποθήκευση PIN") }
+                            if (pinConfigured) TextButton(onClick = {
+                                scope.launch { dataStore.edit { it.remove(PIN_SALT_KEY); it.remove(PIN_HASH_KEY) } }
+                                pinSalt = ""; pinHash = ""; pinConfigured = false; pinError = "Η προστασία PIN απενεργοποιήθηκε."
+                            }) { Text("Απενεργοποίηση PIN") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun PinField(value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(value, { if (it.length <= 10 && it.all(Char::isDigit)) onChange(it) }, label = { Text("PIN") }, modifier = Modifier.fillMaxWidth())
+}
+@Composable private fun HomeButton(title: String, subtitle: String, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 7.dp).clickable(onClick = onClick), shape = RoundedCornerShape(18.dp)) {
+        Column(Modifier.padding(20.dp)) { Text(title, fontSize = 21.sp); Text(subtitle, color = Color.Gray) }
+    }
+}
+@Composable private fun Header(title: String, color: Color, back: () -> Unit) {
+    Text("‹  Αρχική", color = color, modifier = Modifier.clickable(onClick = back).padding(bottom = 14.dp))
+    Text(title, fontSize = 27.sp, color = color)
+}
+@Composable private fun EntryCard(entry: DiaryEntry, onEdit: () -> Unit, onDelete: () -> Unit) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), shape = RoundedCornerShape(14.dp)) {
+        Column(Modifier.padding(14.dp)) {
+            Text("${entry.date}   ${entry.mood}", fontWeight = FontWeight.SemiBold)
+            Text(entry.note, maxLines = 5)
+            if (entry.tags.isNotBlank()) Text("Ετικέτες: ${entry.tags}", color = Color.Gray)
+            Row {
+                TextButton(onClick = onEdit) { Text("Επεξεργασία") }
+                TextButton(onClick = onDelete) { Text("Διαγραφή") }
+            }
+        }
+    }
+}
+
+private fun encodeEntries(entries: List<DiaryEntry>): String = JSONArray().apply {
+    entries.forEach { entry -> put(JSONObject().apply {
+        put("id", entry.id); put("date", entry.date); put("mood", entry.mood); put("note", entry.note); put("tags", entry.tags)
+    }) }
+}.toString()
+
+private fun decodeEntries(json: String): List<DiaryEntry> = runCatching {
+    val array = JSONArray(json)
+    buildList { for (i in 0 until array.length()) {
+        val item = array.getJSONObject(i)
+        add(DiaryEntry(item.optLong("id", i.toLong()), item.optString("date"), item.optString("mood", "😊"), item.optString("note"), item.optString("tags")))
+    } }
+}.getOrDefault(emptyList())
+
+private fun newSalt(): String = ByteArray(16).also { SecureRandom().nextBytes(it) }.let { Base64.encodeToString(it, Base64.NO_WRAP) }
+private fun hashPin(pin: String, salt: String): String {
+    val spec = PBEKeySpec(pin.toCharArray(), Base64.decode(salt, Base64.NO_WRAP), 120_000, 256)
+    return try { Base64.encodeToString(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, Base64.NO_WRAP) }
+    finally { spec.clearPassword() }
+}
+private fun verifyPin(pin: String, salt: String, expected: String): Boolean =
+    pin.length == 10 && runCatching { java.security.MessageDigest.isEqual(Base64.decode(hashPin(pin, salt), Base64.NO_WRAP), Base64.decode(expected, Base64.NO_WRAP)) }.getOrDefault(false)
