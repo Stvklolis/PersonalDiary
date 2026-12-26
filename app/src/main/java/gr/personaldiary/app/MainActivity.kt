@@ -14,6 +14,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -180,6 +182,10 @@ class MainActivity : ComponentActivity() {
                             if (pinConfigured) TextButton(onClick = { isUnlocked = false; screen = "unlock" }) { Text("Κλείδωμα τώρα") }
                         }
                         "entry" -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                             Header(if (editingId == null) "Νέα Καταχώρηση" else "Επεξεργασία", theme.first) { screen = "home" }
                             Text(if (editingId == null) LocalDateTime.now().format(dateFormatter) else entries.firstOrNull { it.id == editingId }?.date.orEmpty())
                             Spacer(Modifier.height(10.dp))
@@ -194,7 +200,7 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(onClick = { note += "_κείμενο_" }) { Text("Italic") }
                                 OutlinedButton(onClick = { note += "\n• " }) { Text("List") }
                             }
-                            OutlinedTextField(note, { note = it }, label = { Text("Οι σκέψεις σας (**bold**, _italic_, λίστες)") }, modifier = Modifier.fillMaxWidth().weight(1f), minLines = 6)
+                            OutlinedTextField(note, { note = it }, label = { Text("Οι σκέψεις σας (**bold**, _italic_, λίστες)") }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), minLines = 6)
                             OutlinedButton(onClick = { attachmentPicker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Προσθήκη φωτογραφιών / αρχείων") }
                             if (attachments.isNotEmpty()) {
                                 Text("Επισυναπτόμενα: ${attachments.size}")
@@ -215,6 +221,8 @@ class MainActivity : ComponentActivity() {
                                     clearEditor(); screen = "home"
                                 }
                             }, modifier = Modifier.fillMaxWidth()) { Text("Αποθήκευση") }
+                            Spacer(Modifier.height(24.dp))
+                            }
                         }
                         "search" -> {
                             Header("Αναζήτηση", theme.first) { screen = "home" }
