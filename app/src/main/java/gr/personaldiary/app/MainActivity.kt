@@ -325,6 +325,22 @@ private fun decodeEntries(json: String): List<DiaryEntry> = runCatching {
     } }
 }.getOrDefault(emptyList())
 
+
+private fun applyMarkdownFormat(value: TextFieldValue, marker: String): TextFieldValue {
+    val start = value.selection.min.coerceIn(0, value.text.length)
+    val end = value.selection.max.coerceIn(start, value.text.length)
+    val selectedText = value.text.substring(start, end)
+    val replacement = if (selectedText.isEmpty()) {
+        "${marker}text${marker}"
+    } else {
+        "${marker}${selectedText}${marker}"
+    }
+    val updated = value.text.replaceRange(start, end, replacement)
+    val innerStart = start + marker.length
+    val innerEnd = innerStart + if (selectedText.isEmpty()) 4 else selectedText.length
+    return TextFieldValue(updated, TextRange(innerStart, innerEnd))
+}
+
 private fun newSalt(): String = ByteArray(16).also { SecureRandom().nextBytes(it) }.let { Base64.encodeToString(it, Base64.NO_WRAP) }
 private fun hashPin(pin: String, salt: String): String {
     val spec = PBEKeySpec(pin.toCharArray(), Base64.decode(salt, Base64.NO_WRAP), 120_000, 256)
