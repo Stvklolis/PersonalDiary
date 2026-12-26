@@ -287,7 +287,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 @Composable private fun Header(title: String, color: Color, back: () -> Unit) {
-    Text("‹  Αρχική", color = color, modifier = Modifier.clickable(onClick = back).padding(bottom = 14.dp))
+    Button(onClick = back, modifier = Modifier.padding(bottom = 14.dp).heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)) { Text("‹  Αρχική", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
     Text(title, fontSize = 27.sp, color = color)
 }
 @Composable private fun EntryCard(entry: DiaryEntry, onEdit: () -> Unit, onDelete: () -> Unit) {
