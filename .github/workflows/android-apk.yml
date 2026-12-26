@@ -42,6 +42,16 @@ jobs:
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug
 
+      - name: Package source project
+        run: zip -r PersonalDiary-1.0.2-source.zip . -x '.git/*' 'app/build/*' '.gradle/*'
+
+      - name: Upload source ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: PersonalDiary-1.0.2-source
+          path: PersonalDiary-1.0.2-source.zip
+          if-no-files-found: error
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
