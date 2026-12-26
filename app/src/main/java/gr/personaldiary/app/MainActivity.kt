@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,7 +69,7 @@ class MainActivity : ComponentActivity() {
             var screen by remember { mutableStateOf("loading") }
             var entries by remember { mutableStateOf(listOf<DiaryEntry>()) }
             var searchQuery by remember { mutableStateOf("") }
-            var note by remember { mutableStateOf("") }
+            var noteField by remember { mutableStateOf(TextFieldValue("")) }
             var tags by remember { mutableStateOf("") }
             var mood by remember { mutableStateOf("😊") }
             var attachments by remember { mutableStateOf(listOf<String>()) }
@@ -144,10 +146,10 @@ class MainActivity : ComponentActivity() {
             }
 
             val clearEditor: () -> Unit = {
-                note = ""; tags = ""; mood = "😊"; attachments = emptyList(); editingId = null
+                noteField = TextFieldValue(""); tags = ""; mood = "😊"; attachments = emptyList(); editingId = null
             }
             val loadEditor: (DiaryEntry) -> Unit = { entry ->
-                editingId = entry.id; note = entry.note; tags = entry.tags; mood = entry.mood; attachments = entry.attachments
+                editingId = entry.id; noteField = TextFieldValue(entry.note); tags = entry.tags; mood = entry.mood; attachments = entry.attachments
             }
             val dark = selectedTheme == "Σκούρο μπλε – Dark mode"
             val colors = if (dark) darkColorScheme(primary = theme.first, background = theme.second, surface = Color(0xFF21334A))
@@ -196,11 +198,15 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = { note += "**κείμενο**" }) { Text("Bold") }
-                                OutlinedButton(onClick = { note += "_κείμενο_" }) { Text("Italic") }
-                                OutlinedButton(onClick = { note += "\n• " }) { Text("List") }
+                                OutlinedButton(onClick = { noteField = applyMarkdownFormat(noteField, "**") }) { Text("Bold") }
+                                OutlinedButton(onClick = { noteField = applyMarkdownFormat(noteField, "_") }) { Text("Italic") }
+                                OutlinedButton(onClick = {
+                                    val position = noteField.selection.start.coerceIn(0, noteField.text.length)
+                                    val updated = noteField.text.replaceRange(position, position, "\n• ")
+                                    noteField = TextFieldValue(updated, TextRange(position + 3))
+                                }) { Text("List") }
                             }
-                            OutlinedTextField(note, { note = it }, label = { Text("Οι σκέψεις σας (**bold**, _italic_, λίστες)") }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), minLines = 6)
+                            OutlinedTextField(noteField, { noteField = it }, label = { Text("Οι σκέψεις σας (επιλέξτε κείμενο και πατήστε Bold ή Italic)") }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), minLines = 6)
                             OutlinedButton(onClick = { attachmentPicker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Προσθήκη φωτογραφιών / αρχείων") }
                             if (attachments.isNotEmpty()) {
                                 Text("Επισυναπτόμενα: ${attachments.size}")
@@ -214,9 +220,9 @@ class MainActivity : ComponentActivity() {
                             OutlinedTextField(tags, { tags = it }, label = { Text("Ετικέτες, χωρισμένες με κόμμα") }, modifier = Modifier.fillMaxWidth())
                             Spacer(Modifier.height(10.dp))
                             Button(onClick = {
-                                if (note.isNotBlank()) {
+                                if (noteField.text.isNotBlank()) {
                                     val existing = entries.firstOrNull { it.id == editingId }
-                                    val entry = DiaryEntry(editingId ?: System.currentTimeMillis(), existing?.date ?: LocalDateTime.now().format(dateFormatter), mood, note.trim(), tags.trim(), attachments)
+                                    val entry = DiaryEntry(editingId ?: System.currentTimeMillis(), existing?.date ?: LocalDateTime.now().format(dateFormatter), mood, noteField.text.trim(), tags.trim(), attachments)
                                     entries = if (editingId == null) entries + entry else entries.map { if (it.id == editingId) entry else it }
                                     clearEditor(); screen = "home"
                                 }
