@@ -59,14 +59,14 @@ private val PIN_HASH_KEY = stringPreferencesKey("pin_hash")
 private data class DiaryEntry(val id: Long, val date: String, val mood: String, val note: String, val tags: String, val attachments: List<String> = emptyList(), val favorite: Boolean = false)
 
 private val themes = listOf(
-    "Μπλε – Λευκό" to (Color(0xFF31577A) to Color(0xFFF4F7FA)),
-    "Πράσινο – Λευκό" to (Color(0xFF789681) to Color(0xFFF4F8F4)),
-    "Ροζ – Λευκό" to (Color(0xFFB58A9A) to Color(0xFFFFF6F8)),
-    "Μωβ – Λευκό" to (Color(0xFF927DB5) to Color(0xFFF8F5FC)),
-    "Χρυσό – Κρεμ" to (Color(0xFFC6A744) to Color(0xFFFAF5E8)),
-    "Γκρι – Ανθρακί" to (Color(0xFF65717C) to Color(0xFFF1F2F3)),
-    "Πορτοκαλί – Κρεμ" to (Color(0xFFD18B55) to Color(0xFFFFF5EB)),
-    "Σκούρο μπλε – Dark mode" to (Color(0xFF9AB8E0) to Color(0xFF172334))
+    "Τερακότα – Βανίλια" to (Color(0xFFB85C38) to Color(0xFFFFF3E4)),
+    "Ροδακινί – Κρεμ" to (Color(0xFFD98268) to Color(0xFFFFF1E8)),
+    "Κεραμιδί – Άμμος" to (Color(0xFFA94F35) to Color(0xFFF8EBDD)),
+    "Κανέλα – Μπεζ" to (Color(0xFF986044) to Color(0xFFF6EBDD)),
+    "Κοραλλί – Ιβουάρ" to (Color(0xFFC76555) to Color(0xFFFFF5E9)),
+    "Χρυσό – Μελί" to (Color(0xFFAD7B28) to Color(0xFFFFF2D8)),
+    "Σάπιο μήλο – Ροζ" to (Color(0xFFAD6265) to Color(0xFFFFEEF0)),
+    "Σοκολάτα – Καραμέλα" to (Color(0xFFE0AE83) to Color(0xFF30231F))
 )
 private val dateFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
 
@@ -75,7 +75,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val scope = rememberCoroutineScope()
-            var selectedTheme by remember { mutableStateOf(themes.first().first) }
+            var selectedTheme by remember { mutableStateOf("Τερακότα – Βανίλια") }
             var screen by remember { mutableStateOf("loading") }
             var entries by remember { mutableStateOf(listOf<DiaryEntry>()) }
             var searchQuery by remember { mutableStateOf("") }
@@ -221,7 +221,7 @@ class MainActivity : ComponentActivity() {
                                     noteField = TextFieldValue(updated, TextRange(position + 3))
                                 }) { Text("List") }
                             }
-                            OutlinedTextField(value = noteField, onValueChange = { noteField = it }, label = { Text("Οι σκέψεις σας (επιλέξτε κείμενο και πατήστε Bold ή Italic)") }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), minLines = 6, visualTransformation = DiaryMarkdownTransformation)
+                            OutlinedTextField(value = noteField, onValueChange = { noteField = it }, label = { Text("Οι σκέψεις σας (επιλέξτε κείμενο και πατήστε Bold ή Italic)") }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp), minLines = 6, visualTransformation = DiaryMarkdownTransformation, colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Color(0xFFFFDCC5), unfocusedContainerColor = Color(0xFFFFEBDD), focusedBorderColor = theme.first, unfocusedBorderColor = Color(0xFFD9A58A), focusedLabelColor = theme.first, unfocusedLabelColor = Color(0xFF936B57), cursorColor = theme.first, focusedTextColor = Color(0xFF4A3027), unfocusedTextColor = Color(0xFF4A3027)))
                             OutlinedButton(onClick = { attachmentPicker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Προσθήκη φωτογραφιών / αρχείων") }
                             if (attachments.isNotEmpty()) {
                                 Text("Επισυναπτόμενα: ${attachments.size}")
@@ -232,7 +232,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            OutlinedTextField(tags, { tags = it }, label = { Text("Ετικέτες, χωρισμένες με κόμμα") }, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(tags, { tags = it }, label = { Text("Ετικέτες, χωρισμένες με κόμμα") }, modifier = Modifier.fillMaxWidth(), colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Color(0xFFFFDCC5), unfocusedContainerColor = Color(0xFFFFEBDD), focusedBorderColor = theme.first, unfocusedBorderColor = Color(0xFFD9A58A), focusedLabelColor = theme.first, unfocusedLabelColor = Color(0xFF936B57), cursorColor = theme.first))
                             Spacer(Modifier.height(10.dp))
                             Button(onClick = {
                                 if (noteField.text.isNotBlank()) {
@@ -362,7 +362,7 @@ class MainActivity : ComponentActivity() {
     OutlinedTextField(value, { if (it.length <= 10 && it.all(Char::isDigit)) onChange(it) }, label = { Text("PIN") }, modifier = Modifier.fillMaxWidth())
 }
 @Composable private fun HomeButton(title: String, subtitle: String, onClick: () -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(vertical = 7.dp).clickable(onClick = onClick), shape = RoundedCornerShape(18.dp)) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 7.dp).clickable(onClick = onClick), shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE4D1))) {
         Column(Modifier.padding(20.dp)) { Text(title, fontSize = 21.sp); Text(subtitle, color = Color.Gray) }
     }
 }
@@ -371,7 +371,7 @@ class MainActivity : ComponentActivity() {
     Text(title, fontSize = 27.sp, color = color)
 }
 @Composable private fun EntryCard(entry: DiaryEntry, onEdit: () -> Unit, onDelete: () -> Unit, onFavorite: () -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), shape = RoundedCornerShape(14.dp)) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFFFE4D1))) {
         Column(Modifier.padding(14.dp)) {
             Text("${entry.date}   ${entry.mood}", fontWeight = FontWeight.SemiBold)
             Text(formatDiaryMarkdown(entry.note), maxLines = 5)
