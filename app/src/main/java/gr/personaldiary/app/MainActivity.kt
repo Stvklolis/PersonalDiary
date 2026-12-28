@@ -105,8 +105,17 @@ class MainActivity : ComponentActivity() {
             var isUnlocked by remember { mutableStateOf(false) }
             val context = LocalContext.current
             val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-                uris.forEach { uri -> runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
-                attachments = (attachments + uris.map(Uri::toString)).distinct()
+                val stored = uris.mapNotNull { uri ->
+                    runCatching {
+                        val directory = File(context.filesDir, "attachments").apply { mkdirs() }
+                        val target = File(directory, "attachment-${java.util.UUID.randomUUID()}")
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            target.outputStream().use { output -> input.copyTo(output) }
+                        } ?: error("Unable to read attachment")
+                        Uri.fromFile(target).toString()
+                    }.getOrNull()
+                }
+                attachments = (attachments + stored).distinct()
             }
             val csvExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
                 if (uri != null) runCatching {
