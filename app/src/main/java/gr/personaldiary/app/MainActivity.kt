@@ -5,6 +5,8 @@ import android.content.Intent
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -90,6 +92,8 @@ class MainActivity : ComponentActivity() {
             var selectedTheme by remember { mutableStateOf("Τερακότα – Βανίλια") }
             var screen by remember { mutableStateOf("loading") }
             var syncIp by remember { mutableStateOf("") }
+            var discoveredPeers by remember { mutableStateOf(listOf<NsdServiceInfo>()) }
+            var selectedPeer by remember { mutableStateOf<NsdServiceInfo?>(null) }
             var syncStatus by remember { mutableStateOf("") }
             var syncing by remember { mutableStateOf(false) }
             var pendingConflicts by remember { mutableStateOf(listOf<Pair<DiaryEntry, DiaryEntry>>()) }
@@ -352,42 +356,99 @@ class MainActivity : ComponentActivity() {
                         }
                         "sync" -> {
                             Header("Συγχρονισμός μέσω Wi-Fi", theme.first) { screen = "home" }
-                            Text("Σύνδεσε κινητό και tablet στο ίδιο Wi-Fi. Στη μία συσκευή πάτησε «Αναμονή σύνδεσης» και στην άλλη βάλε την IP της πρώτης.")
+                            Text("Άνοιξε τον συγχρονισμό και στις δύο συσκευές στο ίδιο Wi-Fi. Πάτησε αναζήτηση για να εντοπιστούν αυτόματα.")
                             Spacer(Modifier.height(12.dp))
-                            OutlinedTextField(syncIp, { syncIp = it.trim() }, label = { Text("IP συσκευής που περιμένει") }, modifier = Modifier.fillMaxWidth())
                             Button(enabled = !syncing, onClick = {
-                                syncing = true; syncStatus = "Αναμονή σύνδεσης στη θύρα 45872…"
+                                discoveredPeers = emptyList()
+                                selectedPeer = null
+                                val nsd = getSystemService(android.content.Context.NSD_SERVICE) as NsdManager
+                                val listener = object : NsdManager.DiscoveryListener {
+                                    override fun onDiscoveryStarted(regType: String) { syncStatus = "Αναζήτηση συσκευών στο τοπικό Wi-Fi…" }
+                                    override fun onServiceFound(service: NsdServiceInfo) {
+                                        if (service.serviceType == "_personaldiary._tcp.") {
+                                            nsd.resolveService(service, object : NsdManager.ResolveListener {
+                                                override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                                                    syncStatus = "Δεν ήταν δυνατή η αναγνώριση μιας συσκευής."
+                                                }
+                                                override fun onServiceResolved(info: NsdServiceInfo) {
+                                                    if (info.host != null && info.port > 0) {
+                                                        discoveredPeers = (discoveredPeers.filterNot { it.serviceName == info.serviceName } + info)
+                                                    }
+                                                }
+                                            })
+                                        }
+                                    }
+                                    override fun onServiceLost(service: NsdServiceInfo) {
+                                        discoveredPeers = discoveredPeers.filterNot { it.serviceName == service.serviceName }
+                                    }
+                                    override fun onDiscoveryStopped(serviceType: String) {}
+                                    override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { syncStatus = "Αποτυχία αναζήτησης Wi-Fi."; nsd.stopServiceDiscovery(this) }
+                                    override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) { nsd.stopServiceDiscovery(this) }
+                                }
+                                runCatching { nsd.discoverServices("_personaldiary._tcp.", NsdManager.PROTOCOL_DNS_SD, listener) }
+                                    .onFailure { syncStatus = "Δεν ξεκίνησε η αναζήτηση: " + (it.message ?: "σφάλμα") }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Αναζήτηση συσκευών") }
+                            if (discoveredPeers.isEmpty()) Text("Δεν βρέθηκαν ακόμη συσκευές. Στην άλλη συσκευή πάτησε «Διαθέσιμο για σύνδεση».")
+                            discoveredPeers.forEach { peer ->
+                                OutlinedButton(onClick = { selectedPeer = peer }, modifier = Modifier.fillMaxWidth()) {
+                                    Text((if (selectedPeer?.serviceName == peer.serviceName) "✓ " else "") + peer.serviceName)
+                                }
+                            }
+                            Button(enabled = !syncing, onClick = {
+                                syncing = true
+                                syncStatus = "Η συσκευή είναι διαθέσιμη για σύνδεση…"
                                 scope.launch {
                                     val result = withContext(Dispatchers.IO) { runCatching {
                                         ServerSocket(45872).use { server ->
-                                            server.soTimeout = 120_000
-                                            server.accept().use { socket -> exchangeDiary(socket, entries, context, isServer = true) }
+                                            server.soTimeout = 180_000
+                                            val nsd = getSystemService(android.content.Context.NSD_SERVICE) as NsdManager
+                                            val service = NsdServiceInfo().apply {
+                                                serviceName = "Προσωπικό Ημερολόγιο"
+                                                serviceType = "_personaldiary._tcp."
+                                                port = server.localPort
+                                            }
+                                            val registered = java.util.concurrent.CountDownLatch(1)
+                                            var registrationError: String? = null
+                                            val registration = object : NsdManager.RegistrationListener {
+                                                override fun onServiceRegistered(info: NsdServiceInfo) { registered.countDown() }
+                                                override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) { registrationError = "Αποτυχία δημοσίευσης συσκευής ($errorCode)"; registered.countDown() }
+                                                override fun onServiceUnregistered(info: NsdServiceInfo) {}
+                                                override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) {}
+                                            }
+                                            nsd.registerService(service, NsdManager.PROTOCOL_DNS_SD, registration)
+                                            try {
+                                                check(registered.await(10, java.util.concurrent.TimeUnit.SECONDS)) { "Λήξη χρόνου δημοσίευσης συσκευής" }
+                                                check(registrationError == null) { registrationError ?: "Σφάλμα δημοσίευσης" }
+                                                server.accept().use { socket -> exchangeDiary(socket, entries, context, isServer = true) }
+                                            } finally {
+                                                runCatching { nsd.unregisterService(registration) }
+                                            }
                                         }
                                     }.fold({ it }, { "Αποτυχία: ${it.message ?: "άγνωστο σφάλμα"}" }) }
                                     if (result.startsWith("OK:")) {
-                                        val incoming = decodeEntries(result.removePrefix("OK:"))
-                                        applyIncoming(incoming)
-                                        syncStatus = "Ο συγχρονισμός ολοκληρώθηκε. Καταχωρήσεις: ${entries.size}"
+                                        applyIncoming(decodeEntries(result.removePrefix("OK:")))
+                                        syncStatus = "Ο συγχρονισμός ολοκληρώθηκε."
                                     } else syncStatus = result
                                     syncing = false
                                 }
-                            }, modifier = Modifier.fillMaxWidth()) { Text("Αναμονή σύνδεσης") }
-                            Button(enabled = !syncing && syncIp.isNotBlank(), onClick = {
-                                syncing = true; syncStatus = "Σύνδεση…"
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Διαθέσιμο για σύνδεση") }
+                            Button(enabled = !syncing && selectedPeer?.host != null, onClick = {
+                                val peer = selectedPeer ?: return@Button
+                                syncing = true
+                                syncStatus = "Σύνδεση με " + peer.serviceName + "…"
                                 scope.launch {
                                     val result = withContext(Dispatchers.IO) { runCatching {
-                                        Socket(syncIp, 45872).use { exchangeDiary(it, entries, context, isServer = false) }
+                                        Socket(peer.host, peer.port).use { exchangeDiary(it, entries, context, isServer = false) }
                                     }.fold({ it }, { "Αποτυχία: ${it.message ?: "άγνωστο σφάλμα"}" }) }
                                     if (result.startsWith("OK:")) {
-                                        val incoming = decodeEntries(result.removePrefix("OK:"))
-                                        entries = mergeDiaryEntries(entries, incoming)
-                                        syncStatus = "Ο συγχρονισμός ολοκληρώθηκε. Καταχωρήσεις: ${entries.size}"
+                                        applyIncoming(decodeEntries(result.removePrefix("OK:")))
+                                        syncStatus = "Ο συγχρονισμός ολοκληρώθηκε."
                                     } else syncStatus = result
                                     syncing = false
                                 }
                             }, modifier = Modifier.fillMaxWidth()) { Text("Σύνδεση και συγχρονισμός") }
                             if (syncStatus.isNotBlank()) Text(syncStatus, color = theme.first)
-                            Text("Πριν από κάθε συγχρονισμό δημιουργείται πλήρες τοπικό backup. Μεταφέρονται καταχωρήσεις, αγαπημένα, φωτογραφίες και αρχεία. Οι συγκρούσεις απαιτούν επιλογή.")
+                            Text("Πριν από κάθε συγχρονισμό δημιουργείται πλήρες τοπικό backup. Μεταφέρονται καταχωρήσεις, αγαπημένα και συνημμένα. Οι συγκρούσεις απαιτούν επιλογή.")
                             if (pendingConflicts.isNotEmpty()) {
                                 val conflict = pendingConflicts.first()
                                 AlertDialog(
