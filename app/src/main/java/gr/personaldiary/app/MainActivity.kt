@@ -46,6 +46,11 @@ import java.net.Socket
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
@@ -345,7 +350,7 @@ class MainActivity : ComponentActivity() {
                                     val result = withContext(Dispatchers.IO) { runCatching {
                                         ServerSocket(45872).use { server ->
                                             server.soTimeout = 120_000
-                                            server.accept().use { socket -> exchangeDiary(socket, entries, context.filesDir, isServer = true) }
+                                            server.accept().use { socket -> exchangeDiary(socket, entries, context, isServer = true) }
                                         }
                                     }.fold({ it }, { "Αποτυχία: ${it.message ?: "άγνωστο σφάλμα"}" }) }
                                     if (result.startsWith("OK:")) {
@@ -360,7 +365,7 @@ class MainActivity : ComponentActivity() {
                                 syncing = true; syncStatus = "Σύνδεση…"
                                 scope.launch {
                                     val result = withContext(Dispatchers.IO) { runCatching {
-                                        Socket(syncIp, 45872).use { exchangeDiary(it, entries, context.filesDir, isServer = false) }
+                                        Socket(syncIp, 45872).use { exchangeDiary(it, entries, context, isServer = false) }
                                     }.fold({ it }, { "Αποτυχία: ${it.message ?: "άγνωστο σφάλμα"}" }) }
                                     if (result.startsWith("OK:")) {
                                         val incoming = decodeEntries(result.removePrefix("OK:"))
@@ -460,47 +465,91 @@ private fun mergeDiaryEntries(local: List<DiaryEntry>, remote: List<DiaryEntry>)
     return result.distinctBy { it.id }
 }
 
-private fun exchangeDiary(socket: Socket, entries: List<DiaryEntry>, filesDir: File, isServer: Boolean): String {
+private fun exchangeDiary(socket: Socket, entries: List<DiaryEntry>, context: android.content.Context, isServer: Boolean): String {
     socket.soTimeout = 120_000
     socket.tcpNoDelay = true
-
-    val backupDir = File(filesDir, "sync-backups").apply {
+    val archive = createSyncArchive(entries, context)
+    val backupDir = File(context.filesDir, "sync-backups").apply {
         if (!exists() && !mkdirs()) error("Δεν ήταν δυνατή η δημιουργία φακέλου backup")
     }
-    val backup = File(backupDir, "diary-${System.currentTimeMillis()}.json")
-    backup.writeText(encodeEntries(entries), Charsets.UTF_8)
+    File(backupDir, "diary-${System.currentTimeMillis()}.zip").writeBytes(archive)
 
     val input = DataInputStream(socket.getInputStream())
     val output = DataOutputStream(socket.getOutputStream())
-
-    fun sendPayload() {
-        val bytes = encodeEntries(entries).toByteArray(Charsets.UTF_8)
-        require(bytes.size in 1..20_000_000) { "Το αρχείο δεδομένων είναι πολύ μεγάλο" }
-        output.writeInt(bytes.size)
-        output.write(bytes)
-        output.flush()
+    fun send(bytes: ByteArray) {
+        require(bytes.size in 1..100_000_000) { "Το αρχείο συγχρονισμού είναι πολύ μεγάλο" }
+        output.writeInt(bytes.size); output.write(bytes); output.flush()
     }
-
-    fun receivePayload(): String {
+    fun receive(): ByteArray {
         val size = input.readInt()
-        require(size in 1..20_000_000) { "Μη έγκυρο μέγεθος δεδομένων" }
-        val bytes = ByteArray(size)
-        input.readFully(bytes)
-        return String(bytes, Charsets.UTF_8).also {
-            require(runCatching { JSONArray(it) }.isSuccess) { "Τα δεδομένα της άλλης συσκευής δεν είναι έγκυρα" }
+        require(size in 1..100_000_000) { "Μη έγκυρο μέγεθος δεδομένων" }
+        return ByteArray(size).also(input::readFully)
+    }
+    val remoteArchive = if (isServer) receive().also { send(archive) } else archive.also { send(it) }.let { receive() }
+    val remoteEntries = restoreSyncArchive(remoteArchive, context)
+    return "OK:" + encodeEntries(remoteEntries)
+}
+
+private fun createSyncArchive(entries: List<DiaryEntry>, context: android.content.Context): ByteArray {
+    val output = ByteArrayOutputStream()
+    val rewritten = mutableListOf<DiaryEntry>()
+    val attachmentBytes = linkedMapOf<String, ByteArray>()
+    entries.forEach { entry ->
+        val refs = entry.attachments.map { original ->
+            val token = "syncfile:" + java.util.UUID.randomUUID().toString()
+            val uri = Uri.parse(original)
+            val bytes = when (uri.scheme) {
+                "file" -> File(uri.path ?: error("Invalid attachment path")).takeIf { it.isFile }?.readBytes()
+                "content" -> context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                else -> null
+            } ?: error("Δεν είναι δυνατή η ανάγνωση συνημμένου: $original")
+            require(bytes.size <= 25_000_000) { "Ένα συνημμένο υπερβαίνει τα 25 MB" }
+            attachmentBytes[token] = bytes
+            token
+        }
+        rewritten += entry.copy(attachments = refs)
+    }
+    ZipOutputStream(output).use { zip ->
+        zip.putNextEntry(ZipEntry("diary.json"))
+        zip.write(encodeEntries(rewritten).toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+        attachmentBytes.forEach { (token, bytes) ->
+            zip.putNextEntry(ZipEntry("attachments/${token.removePrefix("syncfile:")}.bin"))
+            zip.write(bytes)
+            zip.closeEntry()
         }
     }
+    return output.toByteArray()
+}
 
-    // The server receives first while the client sends first, preventing simultaneous large writes.
-    val remoteJson = if (isServer) {
-        val received = receivePayload()
-        sendPayload()
-        received
-    } else {
-        sendPayload()
-        receivePayload()
+private fun restoreSyncArchive(bytes: ByteArray, context: android.content.Context): List<DiaryEntry> {
+    require(bytes.size in 1..100_000_000) { "Μη έγκυρο αρχείο συγχρονισμού" }
+    val attachmentData = mutableMapOf<String, ByteArray>()
+    var json: String? = null
+    ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+        while (true) {
+            val item = zip.nextEntry ?: break
+            when {
+                item.name == "diary.json" -> json = zip.readBytes().toString(Charsets.UTF_8)
+                item.name.startsWith("attachments/") && item.name.endsWith(".bin") ->
+                    attachmentData[item.name.removePrefix("attachments/").removeSuffix(".bin")] = zip.readBytes()
+            }
+            zip.closeEntry()
+        }
     }
-    return "OK:" + remoteJson
+    val source = decodeEntries(json ?: error("Λείπουν οι καταχωρήσεις από το αρχείο"))
+    val directory = File(context.filesDir, "attachments").apply { if (!exists()) mkdirs() }
+    return source.map { entry ->
+        entry.copy(attachments = entry.attachments.map { token ->
+            if (!token.startsWith("syncfile:")) token else {
+                val key = token.removePrefix("syncfile:")
+                val data = attachmentData[key] ?: error("Λείπει συνημμένο από το αρχείο συγχρονισμού")
+                val target = File(directory, "sync-${java.util.UUID.randomUUID()}.bin")
+                target.writeBytes(data)
+                Uri.fromFile(target).toString()
+            }
+        })
+    }
 }
 
 private fun encodeEntries(entries: List<DiaryEntry>): String = JSONArray().apply {
