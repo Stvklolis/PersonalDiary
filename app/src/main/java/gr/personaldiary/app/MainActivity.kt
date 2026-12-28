@@ -336,7 +336,7 @@ class MainActivity : ComponentActivity() {
                                     val result = withContext(Dispatchers.IO) { runCatching {
                                         ServerSocket(45872).use { server ->
                                             server.soTimeout = 120_000
-                                            server.accept().use { socket -> exchangeDiary(socket, entries, context.filesDir) }
+                                            server.accept().use { socket -> exchangeDiary(socket, entries, context.filesDir, isServer = true) }
                                         }
                                     }.fold({ it }, { "Αποτυχία: ${it.message ?: "άγνωστο σφάλμα"}" }) }
                                     if (result.startsWith("OK:")) {
@@ -351,7 +351,7 @@ class MainActivity : ComponentActivity() {
                                 syncing = true; syncStatus = "Σύνδεση…"
                                 scope.launch {
                                     val result = withContext(Dispatchers.IO) { runCatching {
-                                        Socket(syncIp, 45872).use { exchangeDiary(it, entries, context.filesDir) }
+                                        Socket(syncIp, 45872).use { exchangeDiary(it, entries, context.filesDir, isServer = false) }
                                     }.fold({ it }, { "Αποτυχία: ${it.message ?: "άγνωστο σφάλμα"}" }) }
                                     if (result.startsWith("OK:")) {
                                         val incoming = decodeEntries(result.removePrefix("OK:"))
@@ -451,21 +451,47 @@ private fun mergeDiaryEntries(local: List<DiaryEntry>, remote: List<DiaryEntry>)
     return result.distinctBy { it.id }
 }
 
-private fun exchangeDiary(socket: Socket, entries: List<DiaryEntry>, filesDir: File): String {
+private fun exchangeDiary(socket: Socket, entries: List<DiaryEntry>, filesDir: File, isServer: Boolean): String {
     socket.soTimeout = 120_000
-    val backupDir = File(filesDir, "sync-backups").apply { mkdirs() }
-    File(backupDir, "diary-${System.currentTimeMillis()}.json").writeText(encodeEntries(entries), Charsets.UTF_8)
+    socket.tcpNoDelay = true
+
+    val backupDir = File(filesDir, "sync-backups").apply {
+        if (!exists() && !mkdirs()) error("Δεν ήταν δυνατή η δημιουργία φακέλου backup")
+    }
+    val backup = File(backupDir, "diary-${System.currentTimeMillis()}.json")
+    backup.writeText(encodeEntries(entries), Charsets.UTF_8)
+
     val input = DataInputStream(socket.getInputStream())
     val output = DataOutputStream(socket.getOutputStream())
-    val outgoing = encodeEntries(entries).toByteArray(Charsets.UTF_8)
-    output.writeInt(outgoing.size); output.write(outgoing); output.flush()
-    val size = input.readInt()
-    require(size in 1..20_000_000) { "Μη έγκυρο μέγεθος δεδομένων" }
-    val incoming = ByteArray(size)
-    input.readFully(incoming)
-    val remoteJson = String(incoming, Charsets.UTF_8)
-    val response = "OK:" + remoteJson
-    return response
+
+    fun sendPayload() {
+        val bytes = encodeEntries(entries).toByteArray(Charsets.UTF_8)
+        require(bytes.size in 1..20_000_000) { "Το αρχείο δεδομένων είναι πολύ μεγάλο" }
+        output.writeInt(bytes.size)
+        output.write(bytes)
+        output.flush()
+    }
+
+    fun receivePayload(): String {
+        val size = input.readInt()
+        require(size in 1..20_000_000) { "Μη έγκυρο μέγεθος δεδομένων" }
+        val bytes = ByteArray(size)
+        input.readFully(bytes)
+        return String(bytes, Charsets.UTF_8).also {
+            require(runCatching { JSONArray(it) }.isSuccess) { "Τα δεδομένα της άλλης συσκευής δεν είναι έγκυρα" }
+        }
+    }
+
+    // The server receives first while the client sends first, preventing simultaneous large writes.
+    val remoteJson = if (isServer) {
+        val received = receivePayload()
+        sendPayload()
+        received
+    } else {
+        sendPayload()
+        receivePayload()
+    }
+    return "OK:" + remoteJson
 }
 
 private fun encodeEntries(entries: List<DiaryEntry>): String = JSONArray().apply {
