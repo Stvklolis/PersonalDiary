@@ -39,6 +39,13 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.ServerSocket
+import java.net.Socket
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
@@ -77,6 +84,9 @@ class MainActivity : ComponentActivity() {
             val scope = rememberCoroutineScope()
             var selectedTheme by remember { mutableStateOf("Τερακότα – Βανίλια") }
             var screen by remember { mutableStateOf("loading") }
+            var syncIp by remember { mutableStateOf("") }
+            var syncStatus by remember { mutableStateOf("") }
+            var syncing by remember { mutableStateOf(false) }
             var entries by remember { mutableStateOf(listOf<DiaryEntry>()) }
             var searchQuery by remember { mutableStateOf("") }
             var calendarMonth by remember { mutableStateOf(YearMonth.now()) }
@@ -189,6 +199,7 @@ class MainActivity : ComponentActivity() {
                             HomeButton("Ημερολόγιο μήνα", "Προβολή καταχωρήσεων ανά ημέρα") { calendarMonth = YearMonth.now(); selectedCalendarDate = LocalDate.now(); screen = "calendar" }
                             HomeButton("Αγαπημένες καταχωρήσεις", "Οι σελίδες που ξεχωρίσατε") { screen = "favorites" }
                             HomeButton("Αναζήτηση", "Ημερομηνία, λέξεις ή ετικέτες") { screen = "search" }
+                            HomeButton("Συγχρονισμός", "Μεταφορά δεδομένων μεταξύ κινητού και tablet μέσω Wi-Fi") { syncStatus = ""; screen = "sync" }
                             HomeButton("Ρυθμίσεις", "Θέματα εμφάνισης και ασφάλεια") { screen = "settings" }
                             Text("Εξαγωγή δεδομένων", fontWeight = FontWeight.SemiBold, color = theme.first)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -314,6 +325,46 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                        "sync" -> {
+                            Header("Συγχρονισμός μέσω Wi-Fi", theme.first) { screen = "home" }
+                            Text("Σύνδεσε κινητό και tablet στο ίδιο Wi-Fi. Στη μία συσκευή πάτησε «Αναμονή σύνδεσης» και στην άλλη βάλε την IP της πρώτης.")
+                            Spacer(Modifier.height(12.dp))
+                            OutlinedTextField(syncIp, { syncIp = it.trim() }, label = { Text("IP συσκευής που περιμένει") }, modifier = Modifier.fillMaxWidth())
+                            Button(enabled = !syncing, onClick = {
+                                syncing = true; syncStatus = "Αναμονή σύνδεσης στη θύρα 45872…"
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) { runCatching {
+                                        ServerSocket(45872).use { server ->
+                                            server.soTimeout = 120_000
+                                            server.accept().use { socket -> exchangeDiary(socket, entries, context.filesDir) }
+                                        }
+                                    }.fold({ it }, { "Αποτυχία: ${it.message ?: "άγνωστο σφάλμα"}" }) }
+                                    if (result.startsWith("OK:")) {
+                                        val incoming = decodeEntries(result.removePrefix("OK:"))
+                                        entries = mergeDiaryEntries(entries, incoming)
+                                        syncStatus = "Ο συγχρονισμός ολοκληρώθηκε. Καταχωρήσεις: ${entries.size}"
+                                    } else syncStatus = result
+                                    syncing = false
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Αναμονή σύνδεσης") }
+                            Button(enabled = !syncing && syncIp.isNotBlank(), onClick = {
+                                syncing = true; syncStatus = "Σύνδεση…"
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) { runCatching {
+                                        Socket(syncIp, 45872).use { exchangeDiary(it, entries, context.filesDir) }
+                                    }.fold({ it }, { "Αποτυχία: ${it.message ?: "άγνωστο σφάλμα"}" }) }
+                                    if (result.startsWith("OK:")) {
+                                        val incoming = decodeEntries(result.removePrefix("OK:"))
+                                        entries = mergeDiaryEntries(entries, incoming)
+                                        syncStatus = "Ο συγχρονισμός ολοκληρώθηκε. Καταχωρήσεις: ${entries.size}"
+                                    } else syncStatus = result
+                                    syncing = false
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Σύνδεση και συγχρονισμός") }
+                            if (syncStatus.isNotBlank()) Text(syncStatus, color = theme.first)
+                            Text("Πριν από κάθε μεταφορά δημιουργείται τοπικό αντίγραφο ασφαλείας. Οι καταχωρήσεις με ίδιο ID και διαφορετικό περιεχόμενο διατηρούνται και οι δύο.")
+                            Text("Σημείωση: Η παρούσα μεταφορά συγχρονίζει κείμενα, ημερομηνίες, διάθεση, ετικέτες και αγαπημένα. Τα συνημμένα αρχεία δεν μεταφέρονται ακόμη.")
+                        }
                         "settings" -> {
                             Header("Ρυθμίσεις", theme.first) { screen = "home" }
                             Text("Θέματα εμφάνισης", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -384,6 +435,37 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+
+private fun mergeDiaryEntries(local: List<DiaryEntry>, remote: List<DiaryEntry>): List<DiaryEntry> {
+    val result = local.toMutableList()
+    remote.forEach { incoming ->
+        val existing = result.firstOrNull { it.id == incoming.id }
+        when {
+            existing == null -> result.add(incoming)
+            existing == incoming -> Unit
+            else -> result.add(incoming.copy(id = (result.maxOfOrNull { it.id } ?: 0L) + 1L))
+        }
+    }
+    return result.distinctBy { it.id }
+}
+
+private fun exchangeDiary(socket: Socket, entries: List<DiaryEntry>, filesDir: File): String {
+    socket.soTimeout = 120_000
+    val backupDir = File(filesDir, "sync-backups").apply { mkdirs() }
+    File(backupDir, "diary-${System.currentTimeMillis()}.json").writeText(encodeEntries(entries), Charsets.UTF_8)
+    val input = DataInputStream(socket.getInputStream())
+    val output = DataOutputStream(socket.getOutputStream())
+    val outgoing = encodeEntries(entries).toByteArray(Charsets.UTF_8)
+    output.writeInt(outgoing.size); output.write(outgoing); output.flush()
+    val size = input.readInt()
+    require(size in 1..20_000_000) { "Μη έγκυρο μέγεθος δεδομένων" }
+    val incoming = ByteArray(size)
+    input.readFully(incoming)
+    val remoteJson = String(incoming, Charsets.UTF_8)
+    val response = "OK:" + remoteJson
+    return response
 }
 
 private fun encodeEntries(entries: List<DiaryEntry>): String = JSONArray().apply {
