@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
             var syncIp by remember { mutableStateOf("") }
             var syncStatus by remember { mutableStateOf("") }
             var syncing by remember { mutableStateOf(false) }
+            var pendingConflicts by remember { mutableStateOf(listOf<Pair<DiaryEntry, DiaryEntry>>()) }
             var entries by remember { mutableStateOf(listOf<DiaryEntry>()) }
             var searchQuery by remember { mutableStateOf("") }
             var calendarMonth by remember { mutableStateOf(YearMonth.now()) }
@@ -182,6 +183,16 @@ class MainActivity : ComponentActivity() {
             }
 
             val toggleFavorite: (DiaryEntry) -> Unit = { target -> entries = entries.map { if (it.id == target.id) it.copy(favorite = !it.favorite) else it } }
+            val applyIncoming: (List<DiaryEntry>) -> Unit = { incoming ->
+                val localById = entries.associateBy { it.id }
+                val conflicts = incoming.mapNotNull { remote ->
+                    val local = localById[remote.id]
+                    if (local != null && local != remote) local to remote else null
+                }
+                val additions = incoming.filter { remote -> localById[remote.id] == null }
+                entries = entries + additions
+                pendingConflicts = pendingConflicts + conflicts
+            }
             val clearEditor: () -> Unit = {
                 noteField = TextFieldValue(""); tags = ""; mood = "😊"; attachments = emptyList(); editingId = null
             }
@@ -355,7 +366,7 @@ class MainActivity : ComponentActivity() {
                                     }.fold({ it }, { "Αποτυχία: ${it.message ?: "άγνωστο σφάλμα"}" }) }
                                     if (result.startsWith("OK:")) {
                                         val incoming = decodeEntries(result.removePrefix("OK:"))
-                                        entries = mergeDiaryEntries(entries, incoming)
+                                        applyIncoming(incoming)
                                         syncStatus = "Ο συγχρονισμός ολοκληρώθηκε. Καταχωρήσεις: ${entries.size}"
                                     } else syncStatus = result
                                     syncing = false
@@ -376,8 +387,32 @@ class MainActivity : ComponentActivity() {
                                 }
                             }, modifier = Modifier.fillMaxWidth()) { Text("Σύνδεση και συγχρονισμός") }
                             if (syncStatus.isNotBlank()) Text(syncStatus, color = theme.first)
-                            Text("Πριν από κάθε μεταφορά δημιουργείται τοπικό αντίγραφο ασφαλείας. Οι καταχωρήσεις με ίδιο ID και διαφορετικό περιεχόμενο διατηρούνται και οι δύο.")
-                            Text("Σημείωση: Η παρούσα μεταφορά συγχρονίζει κείμενα, ημερομηνίες, διάθεση, ετικέτες και αγαπημένα. Τα συνημμένα αρχεία δεν μεταφέρονται ακόμη.")
+                            Text("Πριν από κάθε συγχρονισμό δημιουργείται πλήρες τοπικό backup. Μεταφέρονται καταχωρήσεις, αγαπημένα, φωτογραφίες και αρχεία. Οι συγκρούσεις απαιτούν επιλογή.")
+                            if (pendingConflicts.isNotEmpty()) {
+                                val conflict = pendingConflicts.first()
+                                AlertDialog(
+                                    onDismissRequest = {},
+                                    title = { Text("Σύγκρουση καταχώρησης") },
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text("Υπάρχουν διαφορετικά δεδομένα με το ίδιο αναγνωριστικό.")
+                                            Text("Αυτή η συσκευή: " + conflict.first.date + "\n" + conflict.first.note.take(240))
+                                            HorizontalDivider()
+                                            Text("Άλλη συσκευή: " + conflict.second.date + "\n" + conflict.second.note.take(240))
+                                            Text("Επίλεξε ποια έκδοση θα διατηρηθεί.")
+                                        }
+                                    },
+                                    confirmButton = {
+                                        TextButton(onClick = {
+                                            entries = entries.map { if (it.id == conflict.first.id) conflict.second else it }
+                                            pendingConflicts = pendingConflicts.drop(1)
+                                        }) { Text("Χρήση άλλης συσκευής") }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { pendingConflicts = pendingConflicts.drop(1) }) { Text("Διατήρηση αυτής") }
+                                    }
+                                )
+                            }
                         }
                         "settings" -> {
                             Header("Ρυθμίσεις", theme.first) { screen = "home" }
